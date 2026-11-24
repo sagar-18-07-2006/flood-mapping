@@ -1,0 +1,15 @@
+python -m src.pipeline --demo
+              │
+              ▼
+        src/pipeline.py
+              │
+              ├── Loads settings from config.yaml via src/config.py
+              ├── Creates synthetic 300 × 300 before/after raster arrays
+              ├── Simulates a flood-shaped area by lowering after-event values
+              ├── Calls src/flood_detection.py
+              │      ├── Calculates the before/after change
+              │      ├── Marks pixels meeting the threshold
+              │      ├── Removes small connected patches
+              │      └── Filters out pixels over the configured slope
+              ├── Calls src/io_utils.py to write GeoTIFFs
+              └── Saves results in data/outputs/
