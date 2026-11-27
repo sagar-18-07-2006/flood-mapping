@@ -1,0 +1,553 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{titlesec}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  urlcolor=blue!50!black,
+  pdftitle={Bengaluru Flood Mapping -- Status Report},
+  pdfauthor={Project team}
+}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\sev}[1]{\textbf{#1}}
+
+\title{\textbf{Bengaluru Flood Extent Mapping}\\[0.3em]
+\large Status Report, Data Inventory, and Immediate Action Plan}
+\author{Project working document}
+\date{27 November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+This report states exactly what the flood-mapping prototype currently does, which datasets
+produce its outputs, what the outputs measure, and which parts are not yet scientifically
+defensible. It then gives a prioritised action list, with commands, for the period before
+the faculty review. All numbers below were recomputed from the rasters and tables present in
+the repository on 27 November 2026; they supersede any earlier figures quoted from memory.
+The single most important finding is that the exposure analysis and the candidate raster are
+out of sync: exposure was computed on a 20.63~km$^2$ candidate layer, while the candidate
+raster now on disk contains 27.78~km$^2$. Those numbers must not be presented together
+without regeneration.
+\end{abstract}
+
+\tableofcontents
+\vspace{1em}
+
+%=====================================================================
+\section{Executive summary}
+
+The project is a working, end-to-end \emph{prototype} of SAR-based flood-candidate mapping for
+Bengaluru. It is not an operational flood product and it is not a machine-learning system.
+In one sentence:
+
+\begin{quote}
+Two Sentinel-1 scenes (12 August 2022 and 5 September 2022) are compared pixel by pixel;
+pixels that darkened by at least 3~dB in both VV and VH are flagged as flood candidates,
+standing water already mapped by OpenStreetMap is removed, and the remainder is intersected
+with OSM buildings and roads and with terrain derivatives (slope, HAND, TWI).
+\end{quote}
+
+What exists today:
+
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item Report-ready candidate raster at 10~m, in EPSG:32643: \textbf{32.13~km$^2$} raw,
+        \textbf{27.78~km$^2$} after removing OSM waterbodies (1.01\% of valid pixels).
+  \item A four-level threshold sensitivity run (2--5~dB) already computed.
+  \item Building and road exposure tables and GeoPackages, but computed against the older,
+        20.63~km$^2$ candidate.
+  \item Terrain derivatives from Copernicus GLO-30 (slope, TWI, HAND, flow accumulation,
+        streams) and a five-class equal-weight susceptibility index.
+  \item Twenty high-HAND clusters extracted and partly investigated; they look like
+        terrain-correction artefacts rather than flooding.
+  \item Interactive map generation code (Folium) and a coordinate-query tool; the combined
+        demo map file is currently \emph{missing} from the outputs folder.
+  \item Seven automated tests, all passing (3.5~s).
+\end{itemize}
+
+What does not exist yet, and is the main gap for a faculty review:
+\textbf{no validation against independent reference data}, therefore no accuracy, precision,
+recall or IoU. Every statement about correctness is presently qualitative.
+
+%=====================================================================
+\section{Study area and geometry}
+
+\begin{table}[h]
+\centering
+\caption{Study-area definition.}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Property & Value \\
+\midrule
+Area of interest & Bengaluru, Karnataka \\
+Geographic extent & 77.3955--77.8552$^\circ$E, 12.7454--13.2048$^\circ$N \\
+Projected CRS & EPSG:32643 (WGS~84 / UTM zone 43N) \\
+Raster extent & 49{,}380~m $\times$ 50{,}340~m \\
+Nominal area & $\approx$\,2{,}486~km$^2$ \\
+Working grid & 4{,}939 $\times$ 5{,}035 pixels at 10~m (Sentinel-1 grid) \\
+Valid SAR pixels & 24{,}796{,}363 ($\approx$\,2{,}479.6~km$^2$) \\
+\texttt{config.yaml} bbox & 77.45, 12.80, 77.80, 13.15 (smaller than the processed extent) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Note the discrepancy: \code{config.yaml} declares a smaller bounding box than the one actually
+processed. The processed extent is the authoritative one for all current outputs; the config
+value should either be updated or removed to avoid confusion.
+
+%=====================================================================
+\section{Data actually used}
+
+\begin{longtable}{@{}p{3.1cm}p{5.3cm}p{6.2cm}@{}}
+\caption{Data inventory. All datasets below are present in the repository except where noted.}\\
+\toprule
+Dataset & Specification & Role in the project \\
+\midrule
+\endfirsthead
+\toprule
+Dataset & Specification & Role \\
+\midrule
+\endhead
+Sentinel-1A pre-event &
+S1A IW GRDH, 1SDV, VV+VH, descending, relative orbit 165,
+acquired 2022-08-12 00:40:26 UTC; sigma0; terrain-corrected to 10~m EPSG:32643 &
+Reference backscatter before the flood period \\
+Sentinel-1A post-event &
+Same track/mode, acquired 2022-09-05 00:40:28 UTC &
+Comparison backscatter; the difference is the flood signal \\
+SNAP preprocessing graph &
+\code{config/snap/sentinel1_preprocess.xml}: Apply-Orbit-File, Remove-GRD-Border-Noise,
+ThermalNoiseRemoval, Calibration (sigma0 only), Terrain-Correction with external DEM,
+bilinear resampling, 10~m, BEAM-DIMAP output &
+Makes the two scenes comparable and geolocated \\
+Copernicus DEM GLO-30 &
+30~m DSM, tiles N12E077 and N13E077, reprojected to EPSG:32643
+(1{,}646 $\times$ 1{,}678 cells) &
+Terrain derivatives and HAND \\
+WhiteboxTools derivatives &
+Slope, aspect, breach-filled DEM, D8 pointer, flow accumulation, specific contributing area,
+streams, TWI, HAND; HAND and streams resampled to the 10~m SAR grid &
+Terrain filtering and susceptibility \\
+OSM buildings &
+831{,}746 features (\code{bengaluru_buildings.gpkg}) &
+Exposure \\
+OSM roads &
+250{,}600 segments (\code{bengaluru_roads.gpkg}) &
+Exposure and road length \\
+OSM hydrography &
+Waterbodies, waterways, lakes/ponds/reservoirs layers (\code{bengaluru_hydrography.gpkg}) &
+Permanent-water removal and context \\
+\bottomrule
+\end{longtable}
+
+All raw and intermediate data occupy roughly 35~GB (26~GB in \code{data/processed},
+5.5~GB raw, 3.3~GB interim). Nothing in the repository enforces data versioning, so the
+rasters on disk are the only source of truth.
+
+%=====================================================================
+\section{Processing chain, as implemented}
+
+\begin{longtable}{@{}p{0.7cm}p{4.6cm}p{4.2cm}p{5.4cm}@{}}
+\caption{Pipeline stages and their implementation status.}\\
+\toprule
+\# & Stage & Code & Status \\
+\midrule
+\endfirsthead
+\toprule
+\# & Stage & Code & Status \\
+\midrule
+\endhead
+1 & Scene search and download & \code{scripts/search_sentinel1.py}, \code{download_sentinel1.py},
+\code{download_asf_scenes.py} & Working; catalogue JSON retained \\
+2 & SNAP preprocessing & \code{config/snap/sentinel1_preprocess.xml} & Working; graph committed \\
+3 & Co-registration check & \code{scripts/align_terrain_to_sar.py} & Working; grids verified identical \\
+4 & Change detection & \code{src/analysis/sar_change.py} & Working; requires VV and VH
+drop $\geq$ 3~dB; no minimum-mapping-unit filter \\
+5 & OSM water removal & \code{src/analysis/permanent_water_mask.py} & Working; rasterises
+waterbodies on the SAR grid \\
+6 & Slope filter & \code{apply_terrain_filter} in \code{src/flood_detection.py} & Implemented
+but \textbf{only used in the synthetic demo}; not applied to the real mask \\
+7 & Exposure & \code{scripts/analyze_infrastructure_exposure.py} & Working but
+\textbf{stale} (older candidate layer) \\
+8 & Terrain susceptibility & \code{scripts/build_terrain_susceptibility.py} & Working;
+equal weights, quintile classes \\
+9 & High-HAND diagnostics & \code{scripts/investigate_cluster_2239.py} and related & Working;
+conclusion still open \\
+10 & Web map & \code{scripts/create_bengaluru_demo_map.py}, \code{scripts/check_flood_location.py}
+& Code working; combined map HTML currently missing \\
+11 & Tests & \code{tests/} & 7 passed in 3.5~s \\
+\bottomrule
+\end{longtable}
+
+The detector itself is four lines of logic: compute $\Delta\sigma^0$ in dB for each
+polarisation, mark pixels with $\Delta \leq -3$~dB in both, and label connected components.
+There is no trained model, no probability output, and no post-classification.
+
+%=====================================================================
+\section{Current results}
+
+\subsection{Candidate extent and threshold sensitivity}
+
+\begin{table}[h]
+\centering
+\caption{Candidate area versus detection threshold. Both polarisations must fall below the
+threshold. ``Raw'' includes standing water mapped by OSM; ``clean'' removes it.}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Threshold & Raw pixels & Raw area (km$^2$) & Clean pixels & Clean area (km$^2$) \\
+\midrule
+2~dB & 590{,}795 & 59.08 & 527{,}986 & 52.80 \\
+3~dB & 321{,}290 & 32.13 & 277{,}824 & 27.78 \\
+4~dB & 213{,}942 & 21.39 & 182{,}447 & 18.24 \\
+5~dB & 163{,}242 & 16.32 & 139{,}608 & 13.96 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The area roughly halves for every additional decibel. That is the signature of a detector whose
+output size is governed by the tail of the change distribution rather than by hydrology. The
+presented operating point (3~dB) is defensible only as a \emph{baseline}, and must be shown
+alongside this table, not on its own.
+
+\subsection{Change statistics}
+
+\begin{table}[h]
+\centering
+\caption{Backscatter change statistics over all valid pixels ($N = 24{,}796{,}363$).}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Band & Median (dB) & Mean (dB) & 5th pct. (dB) & 95th pct. (dB) \\
+\midrule
+VV & $+1.38$ & $+1.38$ & $-2.90$ & $+5.68$ \\
+VH & $+1.18$ & $+1.20$ & $-3.30$ & $+5.78$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two consequences follow, and both should be said aloud in the review:
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item The median pixel \emph{brightened} by about 1.4~dB between August and September. The
+        scene pair is therefore not a clean ``dry then flooded'' pair; drying, vegetation
+        growth, moisture and incidence-angle effects are mixed in.
+  \item A $-3$~dB threshold sits almost exactly at the 5th percentile of the change
+        distribution. The joint VV-and-VH rule then yields about 1\% of the image. The
+        candidate count is therefore largely a property of the chosen percentile, not of
+        observed flooding.
+\end{enumerate}
+
+\subsection{Exposure (currently stale)}
+
+\begin{table}[h]
+\centering
+\caption{Exposure as stored in \code{exposure_summary.csv}. These values correspond to a
+\textbf{20.63~km$^2$} candidate, not the 27.78~km$^2$ raster now on disk.}
+\begin{tabular}{@{}lr@{}}
+\toprule
+Metric & Stored value \\
+\midrule
+SAR candidate pixels used & 206{,}322 \\
+SAR candidate area used & 20.63~km$^2$ \\
+Buildings in study area & 831{,}746 \\
+Potentially exposed buildings & 6{,}542 \\
+Road segments in study area & 250{,}600 \\
+Potentially exposed road segments & 9{,}204 \\
+Potentially exposed road length & 159.04~km \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Buildings by type (top entries): apartments 237 (25{,}037~m$^2$ of footprint intersected),
+construction 135, commercial 43, detached 21, college 18, hospital 7.
+Roads by type: residential 73.01~km, footway 6.19~km, primary 4.23~km, proposed 3.93~km,
+construction 3.54~km, path 3.34~km.
+
+The 27.78/20.63 ratio is 1.35, so regenerating exposure will plausibly raise the headline
+counts by tens of percent. Do not quote 6{,}542 buildings in the review unless the exposure
+step is rerun first.
+
+\subsection{Terrain relationship}
+
+\begin{table}[h]
+\centering
+\caption{Share of terrain cells containing at least one SAR candidate, by quintile.
+Quintile 5 is the highest HAND / steepest slope / wettest TWI.}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Variable & Q1 & Q2 & Q3 & Q4 & Q5 \\
+\midrule
+HAND & 4.94 & 4.04 & 3.69 & 3.62 & 6.27 \\
+Slope & 6.99 & 4.63 & 4.08 & 3.68 & 3.18 \\
+TWI & 3.50 & 4.00 & 4.48 & 5.26 & 5.34 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Slope and TWI behave physically: candidates concentrate on flat, wet ground. HAND does not;
+its highest quintile is the most contaminated, which is the opposite of what HAND means. That
+is the clearest internal evidence that some candidates are terrain artefacts rather than water.
+The five-class composite susceptibility index shows only a weak gradient
+(4.47, 4.09, 4.25, 4.81, 4.94\%), which is honest but not presentable as a susceptibility model.
+
+\subsection{High-HAND clusters}
+
+Twenty clusters totalling about 7~km$^2$ were extracted, mostly along the eastern margin of the
+AOI. Median HAND reaches 583~m (cluster 3420) and 530~m (cluster 3168), far above any plausible
+flood elevation for Bengaluru (city elevation roughly 750--950~m, local relief tens of metres).
+Several clusters lie on or beside mapped drainage (Dakshina Pinakini, Rajakaluve, Vrishabhavati)
+and intersect OSM waterbodies, which is why they were initially interesting. Two independent
+explanations remain open: (a)~terrain-correction and layover/shadow artefacts at the scene
+edges, (b)~genuine water bodies whose OSM polygons are incomplete. The evidence so far favours
+(a) for the highest-HAND clusters, but this has not been closed.
+
+%=====================================================================
+\section{What is defensible and what is not}
+
+\begin{table}[h]
+\centering
+\caption{Claim audit.}
+\begin{tabular}{@{}p{7.2cm}p{7.4cm}@{}}
+\toprule
+Safe to say & Do not say (yet) \\
+\midrule
+``We detect pixels that darkened by more than 3~dB in both polarisations between two
+Sentinel-1 acquisitions.'' &
+``We mapped the 2022 Bengaluru flood.'' \\
+``The candidate layer contains 27.78~km$^2$ after removing mapped water bodies.'' &
+``27.78~km$^2$ were flooded.'' \\
+``A threshold sweep shows the answer is sensitive to the operating point.'' &
+``Our method is validated.'' \\
+``Candidates concentrate on flat, wet terrain as expected from slope and TWI.'' &
+``Terrain susceptibility predicts flooding.'' \\
+``Exposure is a geometric intersection with OSM footprints and centrelines.'' &
+``6{,}542 buildings were affected.'' \\
+``This is a reproducible baseline prototype built on open data.'' &
+``This is an AI/ML flood model.'' \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Discrepancies and risks found in the repository}
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=6pt]
+
+  \item \sev{High --- exposure numbers are stale.} \code{exposure_summary.csv} records
+        206{,}322 candidate pixels (20.63~km$^2$); the raster it points to
+        (\code{flood_candidate_no_osm_water.tif}) currently contains 277{,}824 pixels
+        (27.78~km$^2$). Any slide combining ``27.78~km$^2$'' with ``6{,}542 buildings'' is
+        internally inconsistent and a reviewer can catch it in one question.
+
+  \item \sev{High --- the configuration file does not control the detector.}
+        \code{config.yaml} sets \code{flood_threshold_db: -2.0}, but
+        \code{src/analysis/sar_change.py} defaults to $-3.0$~dB and takes thresholds only from
+        the command line. The on-disk candidate is a $-3$~dB product. There is no record of the
+        exact command used, so ``what produced this raster'' is currently unanswerable from the
+        repository.
+
+  \item \sev{High --- no validation.} No reference flood map, no ground observations, no
+        confusion matrix. No accuracy metric of any kind exists for the real-data products. The
+        seven unit tests cover code behaviour, not geographic correctness.
+
+  \item \sev{Medium --- the slope filter is not applied to the real mask.}
+        \code{apply_terrain_filter} is called only in the synthetic demo. The real pipeline
+        produces an unfiltered candidate. Any statement that steep terrain was excluded is false
+        for the current outputs.
+
+  \item \sev{Medium --- the combined demo map is missing.} \code{README.md} instructs the user
+        to open \code{data/outputs/bengaluru_flood_demo.html}, but that file is absent; only
+        the coordinate-check map and the synthetic demo outputs are present. The generating
+        script and its inputs exist, so this is a rerun, not a rebuild.
+
+  \item \sev{Medium --- high-HAND contamination is unresolved} and is visible in the terrain
+        table and in the cluster layer. If it ships unfiltered, the map shows ``flood'' at
+        400--600~m above the valley floor.
+
+  \item \sev{Low --- the AOI in \code{config.yaml} is smaller than the processed extent,} and
+        the pending working-tree changes (README, location-check script and its test) are
+        uncommitted. Commit history messages (\code{ho gya mera}, \code{flexing something}) are
+        not presentable as project history.
+
+\end{enumerate}
+
+%=====================================================================
+\section{What to do, in priority order}
+
+\subsection{P0 --- before you present (same day)}
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=5pt]
+
+  \item \textbf{Freeze the operating point and record the exact command.} Decide that the
+        product is the 3~dB joint-VV/VH run and write that command into the README. Set
+        \code{config.yaml} to $-3.0$ or, better, make \code{sar_change.py} read the config.
+        Acceptance: a reader can reproduce the raster from the README alone.
+
+  \item \textbf{Regenerate exposure against the current candidate.}
+\begin{verbatim}
+source .venv/bin/activate
+python scripts/analyze_infrastructure_exposure.py
+\end{verbatim}
+        Acceptance: \code{exposure_summary.csv} reports 277{,}824 candidate pixels and
+        27.78~km$^2$.
+
+  \item \textbf{Rebuild the demo map.}
+\begin{verbatim}
+python scripts/create_bengaluru_demo_map.py
+\end{verbatim}
+        Acceptance: \code{data/outputs/bengaluru_flood_demo.html} exists and opens with all
+        layers.
+
+  \item \textbf{Prepare one fallback slide with the threshold table} (Section~5.1) and one
+        with the claim audit (Section~6). If a reviewer attacks the number, the sensitivity
+        table is your defence.
+
+  \item \textbf{Commit the working tree} with a message that states what changed and why.
+        Do not rewrite history this week; just stop the drift.
+\end{enumerate}
+
+\subsection{P1 --- within the first week after the review}
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=5pt]
+
+  \item \textbf{Build a small validation set.} Digitise 15--25 reference polygons over the
+        candidate area from high-resolution imagery (Google/Bing or Planet if licensed), or use
+        documented flood locations from news and BBMP reports for September 2022. Compute a
+        confusion matrix, precision, recall and IoU at 2, 3, 4 and 5~dB. Even 20 polygons turn
+        ``unvalidated'' into ``pilot-validated'' and change the tone of the review completely.
+
+  \item \textbf{Add the slope filter to the real pipeline, or justify omitting it.}
+        The cheapest defensible option is to apply the existing 8$^\circ$ filter and report both
+        masked and unmasked areas.
+
+  \item \textbf{Resolve the high-HAND clusters.} Apply a layover/shadow mask derived from the
+        SNAP incidence-angle and local-incidence layers if available; otherwise exclude
+        candidates with HAND above a stated threshold and say so explicitly. Publish the rule.
+
+  \item \textbf{Reconcile the config/AOI mismatch} and document the SNAP graph and scene IDs
+        in the README, including acquisition times and relative orbit.
+
+  \item \textbf{Fix the ``AI'' framing.} Either add a simple supervised classifier on the
+        labelled polygons from item~1, or present the work as a threshold baseline. Claiming AI
+        without a model is the fastest way to lose credibility in a faculty review.
+\end{enumerate}
+
+\subsection{P2 --- next iteration}
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=5pt]
+  \item Add rainfall context for the event window (IMD gauge or ERA5-Land/GPM) to explain why
+        the post-event scene shows a net brightening.
+  \item Add a second pre/post pair to show that the method is stable, not tuned to one date.
+  \item Wrap the chain in a single reproducible entry point (one script or a Makefile) that
+        runs from raw scenes to HTML map.
+  \item Reduce storage: the change rasters are duplicated per threshold directory and account
+        for most of the 860~MB flood-detection folder.
+\end{enumerate}
+
+%=====================================================================
+\section{Suggested review narrative (ten minutes)}
+
+\begin{longtable}{@{}p{1.2cm}p{5.4cm}p{8.4cm}@{}}
+\caption{Slide plan with the one sentence that must land on each slide.}\\
+\toprule
+Slide & Title & Message \\
+\midrule
+\endfirsthead
+\toprule
+Slide & Title & Message \\
+\midrule
+\endhead
+1 & Problem & Urban flooding in Bengaluru needs a rapid, repeatable extent estimate; optical
+imagery fails under cloud, SAR does not. \\
+2 & Data & Two Sentinel-1A scenes, same track (relative orbit 165, descending), 12 Aug and
+5 Sep 2022, 10~m; Copernicus GLO-30 DEM; OSM buildings, roads, water. \\
+3 & Method & Preprocess in SNAP, difference the backscatter, threshold at $-3$~dB in VV and VH,
+remove mapped water, intersect with exposure and terrain. \\
+4 & What we found & 27.78~km$^2$ of candidates after water removal; concentration on flat, wet
+ground per slope and TWI. \\
+5 & Sensitivity & The answer is threshold-dependent (52.8, 27.8, 18.2, 14.0~km$^2$ for
+2--5~dB); this is a baseline, not a calibrated product. \\
+6 & Exposure & Geometric intersection with 831{,}746 buildings and 250{,}600 road segments;
+counts pending regeneration at the current threshold. \\
+7 & Diagnosis & HAND's top quintile is the most contaminated; the eastern high-HAND clusters
+are probably terrain artefacts, and we say so. \\
+8 & Limitations and next steps & No ground truth yet; validation set, slope/layover masking,
+and rainfall context are the next three tasks. \\
+\bottomrule
+\end{longtable}
+
+\noindent\textbf{The 60-second version.} ``We built a reproducible Sentinel-1 change-detection
+baseline for Bengaluru. Between 12 August and 5 September 2022, 27.8~km$^2$ of the city darkened
+by more than 3~dB in both polarisations after removing mapped water bodies. The result behaves
+sensibly with respect to slope and wetness, but it is threshold-sensitive, it has not yet been
+validated against ground data, and its highest-HAND component is probably an artefact. The next
+step is a small hand-digitised validation set so the method can be scored rather than
+described.''
+
+\noindent\textbf{Questions to expect.}
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \emph{What is your accuracy?} None yet; that is the next task, and here is the plan.
+  \item \emph{Why 3~dB?} It is a conventional starting point, it sits near the 5th percentile
+        of the change distribution, and the sweep shows the consequence.
+  \item \emph{Why did the median pixel brighten?} The September scene is not a peak-flood
+        acquisition and surface conditions differ; this is a limitation of the pair, not of SAR.
+  \item \emph{Is this AI?} No; it is a physically motivated threshold baseline. A classifier
+        becomes possible once labels exist.
+  \item \emph{Why are there flood pixels at 500~m HAND?} Almost certainly terrain-correction
+        artefacts; they are being masked, and they are shown rather than hidden.
+\end{itemize}
+
+%=====================================================================
+\section{Appendix: reproduction commands}
+
+\begin{verbatim}
+# environment
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# synthetic sanity check
+python -m src.pipeline --demo
+
+# real change detection (operating point used for current outputs)
+python -m src.analysis.sar_change \
+  --pre  data/processed/sentinel1/aligned/S1A_20220812_bengaluru.tif \
+  --post data/processed/sentinel1/aligned/S1A_20220905_bengaluru.tif \
+  --output-dir data/processed/flood_detection/threshold_3db \
+  --vv-threshold-db -3.0 --vh-threshold-db -3.0
+
+# remove mapped water
+python -m src.analysis.permanent_water_mask
+
+# exposure and maps
+python scripts/analyze_infrastructure_exposure.py
+python scripts/create_bengaluru_demo_map.py
+python -m scripts.check_flood_location --lat 12.9716 --lon 77.5946
+
+# tests
+python -m pytest -q
+\end{verbatim}
+
+\noindent The \code{permanent_water_mask} step currently writes only to
+\code{data/processed/flood_detection/} and processes threshold directories by convention;
+verify which directory it touched before quoting numbers.
+
+\vspace{1em}
+\noindent\emph{Compile with:} \code{pdflatex docs/STATUS_REPORT.tex} (run twice for the table
+of contents), or upload the file to Overleaf.
+
+\end{document}
