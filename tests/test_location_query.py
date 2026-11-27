@@ -4,7 +4,7 @@ import rasterio
 from pyproj import Transformer
 from rasterio.transform import from_origin
 
-from scripts.check_flood_location import assess_location
+from scripts.check_flood_location import assess_location, save_map
 
 
 @pytest.fixture
@@ -52,3 +52,26 @@ def test_coordinate_query_rejects_nonpositive_radius(candidate_raster):
 def test_coordinate_query_rejects_subpixel_radius(candidate_raster):
     with pytest.raises(ValueError, match="at least one raster pixel"):
         assess_location(12.95, 77.60, 5, candidate_raster)
+
+
+def test_location_map_displays_analysis_area_and_intersection(
+    candidate_raster, tmp_path, monkeypatch
+):
+    import scripts.check_flood_location as location_query
+
+    to_wgs84 = Transformer.from_crs("EPSG:32643", "EPSG:4326", always_xy=True)
+    longitude, latitude = to_wgs84.transform(760605, 1460525)
+    assessment = assess_location(latitude, longitude, 50, candidate_raster)
+    monkeypatch.setattr(location_query, "BUILDINGS", tmp_path / "no-buildings.gpkg")
+    monkeypatch.setattr(location_query, "HYDROGRAPHY", tmp_path / "no-hydrography.gpkg")
+    output = tmp_path / "location-map.html"
+
+    save_map(assessment, output)
+
+    html = output.read_text(encoding="utf-8")
+    assert "Selected radius:" in html
+    assert "Candidate overlap:" in html
+    assert "Flood-candidate intersection" in html
+    assert "Flood-candidate overlap" in html
+    assert "sqmeters" in html
+    assert "OSM buildings" not in html

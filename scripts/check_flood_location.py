@@ -6,6 +6,7 @@ import folium
 import geopandas as gpd
 import numpy as np
 import rasterio
+from folium.plugins import Fullscreen, MeasureControl
 from pyproj import CRS, Transformer
 from rasterio.features import geometry_mask, shapes
 from rasterio.windows import Window, from_bounds, transform as window_transform
@@ -17,6 +18,8 @@ from src.config import CONFIG, ROOT
 
 RASTER = ROOT / CONFIG["paths"]["processed"] / "flood_detection" / "flood_candidate_no_osm_water.tif"
 DEFAULT_MAP = ROOT / CONFIG["paths"]["outputs"] / "location_flood_check.html"
+BUILDINGS = ROOT / CONFIG["paths"]["processed"] / "infrastructure" / "bengaluru_buildings.gpkg"
+HYDROGRAPHY = ROOT / CONFIG["paths"]["processed"] / "bengaluru_hydrography.gpkg"
 
 
 @dataclass(frozen=True)
@@ -144,25 +147,90 @@ def assess_location(
     )
 
 
+def load_context_layer(
+    path: Path,
+    layer: str | None,
+    circle: BaseGeometry,
+    raster_crs: str,
+) -> gpd.GeoDataFrame | None:
+    if not path.is_file():
+        return None
+
+    context = gpd.read_file(
+        path,
+        layer=layer,
+        bbox=circle.bounds,
+        engine="pyogrio",
+    )
+    if context.crs is None:
+        raise ValueError(f"Context layer has no CRS: {path}")
+    context = context.to_crs(raster_crs)
+    context = context[context.geometry.notna() & ~context.geometry.is_empty].copy()
+    context = context[context.geometry.intersects(circle)].copy()
+    if context.empty:
+        return context
+
+    context.geometry = context.geometry.intersection(circle)
+    return context[context.geometry.notna() & ~context.geometry.is_empty].copy()
+
+
+def add_context_layer(
+    map_object: folium.Map,
+    data: gpd.GeoDataFrame | None,
+    name: str,
+    color: str,
+    weight: float,
+    fill_opacity: float = 0,
+) -> None:
+    if data is None or data.empty:
+        return
+
+    tooltip_fields = [
+        field for field in ("name", "building", "amenity", "highway", "water")
+        if field in data.columns
+    ]
+    folium.GeoJson(
+        data.to_crs("EPSG:4326"),
+        name=f"{name} ({len(data):,})",
+        style_function=lambda feature: {
+            "color": color,
+            "weight": weight,
+            "fillColor": color,
+            "fillOpacity": fill_opacity,
+        },
+        tooltip=folium.GeoJsonTooltip(fields=tooltip_fields) if tooltip_fields else None,
+    ).add_to(map_object)
+
+
 def save_map(assessment: LocationAssessment, output_path: Path) -> None:
+    buildings = load_context_layer(
+        BUILDINGS, "buildings", assessment.circle, assessment.raster_crs
+    )
+    waterbodies = load_context_layer(
+        HYDROGRAPHY, "waterbodies", assessment.circle, assessment.raster_crs
+    )
+    waterways = load_context_layer(
+        HYDROGRAPHY, "waterways", assessment.circle, assessment.raster_crs
+    )
+
     map_object = folium.Map(
         location=[assessment.latitude, assessment.longitude],
         zoom_start=16,
         tiles="OpenStreetMap",
     )
+    add_context_layer(map_object, buildings, "OSM buildings", "#666666", 1, 0.06)
+    add_context_layer(map_object, waterbodies, "OSM waterbodies", "#0878b9", 1, 0.42)
+    add_context_layer(map_object, waterways, "OSM waterways", "#00a6ca", 2)
+
     folium.Circle(
         location=[assessment.latitude, assessment.longitude],
         radius=assessment.radius_m,
         color="#225ea8",
-        weight=2,
+        weight=3,
         fill=True,
         fill_color="#2b8cbe",
-        fill_opacity=0.12,
-        tooltip=f"Check radius: {assessment.radius_m:g} m",
-    ).add_to(map_object)
-    folium.Marker(
-        [assessment.latitude, assessment.longitude],
-        tooltip="Checked coordinate",
+        fill_opacity=0.08,
+        tooltip=f"Selected check area: {assessment.radius_m:g} m radius",
     ).add_to(map_object)
 
     if assessment.candidate_geometries:
@@ -175,30 +243,72 @@ def save_map(assessment: LocationAssessment, output_path: Path) -> None:
         if not candidates.empty:
             folium.GeoJson(
                 candidates.to_crs("EPSG:4326"),
-                name="Flood-candidate pixels",
+                name=f"Flood-candidate overlap ({assessment.candidate_pixels:,} pixels)",
                 style_function=lambda feature: {
                     "fillColor": "#e31a1c",
-                    "color": "#b10026",
-                    "weight": 1,
-                    "fillOpacity": 0.65,
+                    "color": "#8f0010",
+                    "weight": 1.5,
+                    "fillOpacity": 0.78,
                 },
-                tooltip="Flood-candidate area",
+                tooltip="Flood-candidate pixels inside the selected area",
             ).add_to(map_object)
+
+    folium.Marker(
+        [assessment.latitude, assessment.longitude],
+        tooltip="Input coordinate",
+        icon=folium.Icon(color="blue", icon="info-sign"),
+    ).add_to(map_object)
+
+    legend_items = [
+        '<span style="color:#225ea8;">&#9632;</span> Selected analysis area',
+        '<span style="color:#e31a1c;">&#9632;</span> Flood-candidate intersection',
+    ]
+    if buildings is not None and not buildings.empty:
+        legend_items.append('<span style="color:#666;">&#9632;</span> OSM buildings')
+    if (
+        (waterbodies is not None and not waterbodies.empty)
+        or (waterways is not None and not waterways.empty)
+    ):
+        legend_items.append('<span style="color:#0878b9;">&#9632;</span> OSM water features')
 
     summary_html = f"""
     <div style="
-        position: fixed; top: 16px; left: 50px; z-index: 1000;
-        background: white; padding: 10px 12px; border-radius: 6px;
+        position: fixed; top: 14px; left: 50px; z-index: 1000;
+        background: white; padding: 12px 14px; border-radius: 8px;
         box-shadow: 0 1px 8px rgba(0,0,0,.3); font-family: Arial, sans-serif;
+        line-height: 1.55; min-width: 230px;
     ">
-      <b>Flood-candidate location check</b><br>
-      Radius: {assessment.radius_m:,.0f} m<br>
-      Candidate area: {assessment.candidate_area_m2:,.0f} m²<br>
-      Candidate overlap: {assessment.overlap_percent:.1f}%<br>
-      <small>10 m raster estimate from the 2022 comparison; not a flood prediction.</small>
+      <b style="font-size: 15px;">Location flood check</b><br>
+      <span style="color:#555;">{assessment.latitude:.5f}, {assessment.longitude:.5f}</span><br>
+      Selected radius: <b>{assessment.radius_m:,.0f} m</b><br>
+      Valid area sampled: <b>{assessment.assessed_area_m2:,.0f} m²</b><br>
+      Candidate overlap: <b style="color:#c51b1d;">{assessment.candidate_area_m2:,.0f} m²
+      ({assessment.overlap_percent:.1f}%)</b><br>
+      <small>Area uses {assessment.candidate_pixels:,} candidate cells at 10 m resolution.</small><br>
+      <small>2022 image comparison; this is not a flood prediction.</small>
     </div>
     """
     map_object.get_root().html.add_child(folium.Element(summary_html))
+    legend_html = f"""
+    <div style="
+        position: fixed; bottom: 28px; left: 14px; z-index: 1000;
+        background: white; padding: 10px 12px; border-radius: 7px;
+        box-shadow: 0 1px 8px rgba(0,0,0,.28); font-family: Arial, sans-serif;
+        font-size: 12px; line-height: 1.8;
+    ">
+      <b>Map key</b><br>
+        {"<br>".join(legend_items)}
+    </div>
+    """
+    map_object.get_root().html.add_child(folium.Element(legend_html))
+    MeasureControl(
+        position="bottomright",
+        primary_length_unit="meters",
+        secondary_length_unit="kilometers",
+        primary_area_unit="sqmeters",
+        secondary_area_unit="sqkilometers",
+    ).add_to(map_object)
+    Fullscreen(position="topright").add_to(map_object)
     folium.LayerControl().add_to(map_object)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     map_object.save(output_path)

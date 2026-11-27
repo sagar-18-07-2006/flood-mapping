@@ -72,9 +72,13 @@ python -m scripts.check_flood_location --lat 12.9716 --lon 77.5946 --radius-m 50
 The command reports the candidate area and percentage of valid 10 m raster cells
 within the selected circle, then saves a map to
 `data/outputs/location_flood_check.html`. Use `--map-output` to choose another
-HTML path. This checks overlap with the existing 2022 flood-candidate layer; it
-does not estimate water depth or predict future flooding. The radius must be at
-least one raster pixel (10 m for the current layer).
+HTML path. The map shows the selected check area, the flood-candidate pixels
+intersecting it, and nearby OSM buildings and water features when available.
+Use the layer control to toggle context layers, the ruler to measure distances
+or areas, and fullscreen for a presentation view. This checks overlap with the
+existing 2022 flood-candidate layer; it does not estimate water depth or predict
+future flooding. The radius must be at least one raster pixel (10 m for the
+current layer).
 
 ## Initial AOI
 Bengaluru, Karnataka. The bounding box in `config.yaml` is an approximate starting AOI.
