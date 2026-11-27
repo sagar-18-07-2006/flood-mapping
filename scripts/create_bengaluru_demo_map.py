@@ -3,7 +3,7 @@ from pathlib import Path
 import folium
 import geopandas as gpd
 from folium.features import GeoJsonTooltip
-from shapely.geometry import mapping
+from shapely import make_valid
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +36,6 @@ roads = load(
     "exposed_roads",
 )
 
-hydrography = load(PROCESSED / "bengaluru_hydrography.gpkg")
 waterbodies = gpd.read_file(
     PROCESSED / "bengaluru_hydrography.gpkg",
     layer="waterbodies",
@@ -57,11 +56,17 @@ candidates = candidates.to_crs("EPSG:32643")
 candidates["geometry"] = candidates.geometry.buffer(0)
 candidates_union = candidates.dissolve()
 candidates_union["geometry"] = candidates_union.geometry.simplify(25)
-candidates_union = candidates_union.to_crs("EPSG:4326").explode(index_parts=False)
+candidates_union = candidates_union.to_crs("EPSG:4326")
+candidates_union["geometry"] = gpd.GeoSeries(
+    make_valid(candidates_union.geometry.array),
+    crs=candidates_union.crs,
+)
+candidates_union = candidates_union.explode(index_parts=False)
 
-center = candidates_union.unary_union.centroid
+minx, miny, maxx, maxy = candidates_union.total_bounds
+center = [(miny + maxy) / 2, (minx + maxx) / 2]
 map_object = folium.Map(
-    location=[center.y, center.x],
+    location=center,
     zoom_start=11,
     tiles="OpenStreetMap",
 )

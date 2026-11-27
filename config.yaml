@@ -11,6 +11,9 @@ processing:
   min_connected_pixels: 25
   max_slope_degrees: 8.0
 
+location_query:
+  default_radius_m: 250
+
 paths:
   raw: data/raw
   interim: data/interim

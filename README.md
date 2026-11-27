@@ -59,6 +59,23 @@ Open `data/outputs/bengaluru_flood_demo.html`. The map combines:
 
 The existing demo oval is only synthetic; it is not used in this real-data map.
 
+## Check a coordinate
+
+Check the flood-candidate overlap within a chosen radius around a latitude/longitude.
+The default radius is 250 m and can be overridden:
+
+```bash
+python -m scripts.check_flood_location --lat 12.9716 --lon 77.5946
+python -m scripts.check_flood_location --lat 12.9716 --lon 77.5946 --radius-m 500
+```
+
+The command reports the candidate area and percentage of valid 10 m raster cells
+within the selected circle, then saves a map to
+`data/outputs/location_flood_check.html`. Use `--map-output` to choose another
+HTML path. This checks overlap with the existing 2022 flood-candidate layer; it
+does not estimate water depth or predict future flooding. The radius must be at
+least one raster pixel (10 m for the current layer).
+
 ## Initial AOI
 Bengaluru, Karnataka. The bounding box in `config.yaml` is an approximate starting AOI.
 Use the final project AOI before producing scientific results.
